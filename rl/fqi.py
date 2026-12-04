@@ -55,8 +55,9 @@ def fqi(nodes, roots, idx, X, M, args):
         if n["qid"] in roots:
             by_depth[n["step"]].append(node_id)
 
-    step_cost = {RETRIEVE: -args.c_ret - args.c_llm,
-                 REWRITE: -args.c_ret - 2 * args.c_llm}
+    c_ver = getattr(args, "c_ver", 0.0)          # verifier cost, only for grounding runs
+    step_cost = {RETRIEVE: -args.c_ret - args.c_llm - c_ver,
+                 REWRITE: -args.c_ret - 2 * args.c_llm - c_ver}
     value, nets = {}, {}
     for d in (3, 2, 1, 0):
         ids = by_depth[d]

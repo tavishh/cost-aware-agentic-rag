@@ -56,8 +56,11 @@ class TreeEnv:
     """One episode = one question. The state is the current node in that question's tree."""
 
     def __init__(self, nodes, roots, lam=1.0, c_ret=0.05, c_llm=0.02, strict=True,
-                 allow_abstain=True):
+                 allow_abstain=True, c_ver=0.0):
         self.nodes, self.roots = nodes, roots
+        # c_ver: cost of one grounding-verifier call. Only policies that read the
+        # verifier pay it: one call per node reached by RETRIEVE/REWRITE (roots have no evidence).
+        self.c_ver = c_ver
         self.allow_abstain = allow_abstain
         self.lam, self.c_ret, self.c_llm, self.strict = lam, c_ret, c_llm, strict
         self.node_id, self.path, self.done, self.final_action = None, [], True, None
@@ -94,7 +97,7 @@ class TreeEnv:
             return self.node_id, 0.0, True, info
 
         # RETRIEVE or REWRITE: move to the child, pay for the retrieval and the new draft.
-        reward = -self.c_ret - self.c_llm
+        reward = -self.c_ret - self.c_llm - self.c_ver
         if action is Action.REWRITE:
             reward -= self.c_llm                      # the extra LLM call that wrote the query
         self.node_id = child_id(self.node_id, action.value)
@@ -111,6 +114,7 @@ class TreeEnv:
         return {"correct": correct,
                 "abstained": correct is None,
                 "retrieval_calls": len(self.path) - 1,
+                "verifier_calls": (len(self.path) - 1) if self.c_ver else 0,
                 "llm_calls": len(self.path) + rewrites,   # one draft per node + each rewrite
                 "tokens": tokens,
                 "end_node": self.node_id}

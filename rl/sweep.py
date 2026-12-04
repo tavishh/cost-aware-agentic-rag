@@ -141,6 +141,19 @@ def main(args):
     tr_idx, tr_X, tr_M = featurize(tr_nodes, scaler, allow_abstain=ab)
     dv_idx, dv_X, dv_M = featurize(dv_nodes, scaler, allow_abstain=ab)
 
+    # Optional grounding features (Arja's verifier): a second FQI, "FQI+g", that sees
+    # 17 + 3 features and pays c_ver per verified node. All other policies are unchanged.
+    use_g = bool(args.g_train and args.g_eval)
+    if use_g:
+        from rl.grounding import grounding_features, load_scores
+        g_tr, g_dv = load_scores(args.g_train, tr_nodes), load_scores(args.g_eval, dv_nodes)
+        ex_tr = lambda i: grounding_features(g_tr, i)
+        ex_dv = lambda i: grounding_features(g_dv, i)
+        scaler_g = Scaler().fit([node_features(tr_nodes, i) + ex_tr(i)
+                                 for i, n in tr_nodes.items() if n["qid"] in tr_roots])
+        trg_idx, trg_X, trg_M = featurize(tr_nodes, scaler_g, allow_abstain=ab, extra=ex_tr)
+        dvg_idx, dvg_X, dvg_M = featurize(dv_nodes, scaler_g, allow_abstain=ab, extra=ex_dv)
+
     seeds = [int(x) for x in args.seeds.split(",")]
     rows = []
     lams = [float(x) for x in args.lams.split(",")]
@@ -167,6 +180,18 @@ def main(args):
         pol["FQI"] = [tuple(sum(run[i][j] for run in runs) / len(runs)
                             for j in range(len(runs[0][0])))
                       for i in range(len(runs[0]))]
+        if use_g:
+            cost_g = dict(cost, c_ver=args.c_ver * scale)
+            val_env_g = TreeEnv(tr_nodes, val_roots, allow_abstain=ab, **cost_g)
+            dev_env_g = TreeEnv(dv_nodes, dv_roots, allow_abstain=ab, **cost_g)
+            runs_g = []
+            for sd in seeds:
+                torch.manual_seed(sd)
+                nets = train_fqi(tr_nodes, tr_roots, val_env_g, trg_idx, trg_X, trg_M, cost_g)
+                runs_g.append(B.play(dev_env_g, fqi_chooser(nets, dv_nodes, dvg_idx, dvg_X, dvg_M)))
+            pol["FQI+g"] = [tuple(sum(run[i][j] for run in runs_g) / len(runs_g)
+                                  for j in range(len(runs_g[0][0])))
+                            for i in range(len(runs_g[0]))]
         _, best_act = solve(dev_env)
         pol["oracle"] = B.play(dev_env, lambda n: best_act[n])
 
@@ -185,6 +210,10 @@ def main(args):
             rows.append({"lam": lam, "cost_scale": scale, "group": name, **s,
                          "diff_vs_threshold": d, "ci_lo": lo, "ci_hi": hi,
                          "diff_vs_best_fixed": d2, "bf_lo": lo2, "bf_hi": hi2})
+        if use_g:
+            d, lo, hi = B.paired_ci(pol["FQI+g"], pol["FQI"])
+            print(f"  FQI+g vs FQI (grounding effect, verifier cost included): "
+                  f"{d:+.3f} [{lo:+.3f}, {hi:+.3f}]")
         if len(runs) > 1:
             seed_r = [B.summary(r)["reward"] for r in runs]
             wins = sum(1 for r in runs if B.paired_ci(r, pol["threshold"])[1] > 0)
@@ -226,6 +255,10 @@ if __name__ == "__main__":
     p.add_argument("--cost_scales", default="1",
                    help="multipliers for c_ret and c_llm, e.g. 0,0.5,1,2,4 for a cost sweep")
     p.add_argument("--n_val", type=int, default=500)
+    p.add_argument("--g_train", default=None, help="grounding scores for the TRAIN tree")
+    p.add_argument("--g_eval", default=None, help="grounding scores for the --dev tree")
+    p.add_argument("--c_ver", type=float, default=0.01,
+                   help="cost per verifier call for FQI+g (default: half an LLM call)")
     p.add_argument("--no_abstain", action="store_true",
                    help="disable ABSTAIN for every policy (accuracy-cost frontier)")
     p.add_argument("--seeds", default="0", help="FQI seeds, e.g. 0,1,2,3,4")
