@@ -23,8 +23,22 @@ REV=7ab48a9ef42f3c75b7098da485c13c3e756f1736
 OUT=outputs/verifier/run_${SLURM_JOB_ID}
 mkdir -p "$OUT" logs
 
-echo "== environment (execution commit, python, packages, GPU) =="
-git rev-parse HEAD | tee "$OUT/execution_commit.txt"
+echo "== run manifest and environment =="
+git fetch -q origin rl-grounding 2>/dev/null || true
+python - "$OUT/run_manifest.json" <<EOF
+import json, subprocess, sys, datetime
+rev = lambda ref: subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref + "^{commit}"],
+                                 capture_output=True, text=True).stdout.strip() or None
+json.dump({"source_commit": "a732bee192a048ee961e8b7363caed003bce7fe8",
+           "execution_commit": rev("HEAD"),
+           "rl_grounding_commit": rev("origin/rl-grounding"),
+           "mode": "${MODE:-validate}", "slurm_job_id": "$SLURM_JOB_ID",
+           "slurm_log": "logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}.out",
+           "claim_mode": "guarded-v2", "qa2d_revision": "$REV",
+           "tree": "$TREE", "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+          open(sys.argv[1], "w"), indent=2)
+EOF
+cat "$OUT/run_manifest.json"
 python --version; pip freeze > "$OUT/pip_freeze.txt"
 nvidia-smi | tee "$OUT/nvidia_smi.txt"
 python -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda, torch.cuda.get_device_name(0))"
@@ -63,3 +77,6 @@ else
     --revision $REV --claim-mode guarded-v2 --device cuda \
     --out outputs/verifier/bm25_ddev_guarded_v2.jsonl
 fi
+
+cp "logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}.out" "$OUT/" 2>/dev/null || true
+echo "Run folder: $OUT"
