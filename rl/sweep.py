@@ -147,6 +147,8 @@ def main(args):
     if use_g:
         from rl.grounding import grounding_features, load_scores
         g_tr, g_dv = load_scores(args.g_train, tr_nodes), load_scores(args.g_eval, dv_nodes)
+        executed = lambda g: {n for n, r in g.items() if r["status"] in ("ok", "invalid_claim")}
+        ver_tr, ver_dv = executed(g_tr), executed(g_dv)   # roots/empty answers: no verifier work
         ex_tr = lambda i: grounding_features(g_tr, i)
         ex_dv = lambda i: grounding_features(g_dv, i)
         scaler_g = Scaler().fit([node_features(tr_nodes, i) + ex_tr(i)
@@ -181,9 +183,10 @@ def main(args):
                             for j in range(len(runs[0][0])))
                       for i in range(len(runs[0]))]
         if use_g:
-            cost_g = dict(cost, c_ver=args.c_ver * scale)
+            cost_g = dict(cost, c_ver=args.c_ver * scale, ver_nodes=ver_tr)
             val_env_g = TreeEnv(tr_nodes, val_roots, allow_abstain=ab, **cost_g)
-            dev_env_g = TreeEnv(dv_nodes, dv_roots, allow_abstain=ab, **cost_g)
+            dev_env_g = TreeEnv(dv_nodes, dv_roots, allow_abstain=ab,
+                                **dict(cost_g, ver_nodes=ver_dv))
             runs_g = []
             for sd in seeds:
                 torch.manual_seed(sd)

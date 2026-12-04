@@ -38,6 +38,9 @@ def tensors(ids, raw, scaler, masks):
 def run(args):
     nodes, roots = load_trees(args.tree)
     g = load_scores(args.scores, nodes)
+    # The verifier executes (and is charged) only on ok / invalid_claim nodes:
+    # roots (no_evidence) and empty answers do no verifier work.
+    ver_nodes = {n for n, r in g.items() if r["status"] in ("ok", "invalid_claim")}
     fold_of = make_folds(roots, args.folds, args.fold_seed)
     ids = list(nodes)
     raw = {"FQI": {i: node_features(nodes, i) for i in ids}}
@@ -48,7 +51,7 @@ def run(args):
 
     for lam, scale in SETTINGS:
         base = dict(lam=lam, c_ret=args.c_ret * scale, c_llm=args.c_llm * scale)
-        costs = {"FQI": base, "FQI+g": dict(base, c_ver=args.c_ver * scale)}
+        costs = {"FQI": base, "FQI+g": dict(base, c_ver=args.c_ver * scale, ver_nodes=ver_nodes)}
         oof = {"FQI": {}, "FQI+g": {}}                       # qid -> seed-averaged result
         for k in range(args.folds):
             train = {q: r for q, r in roots.items() if fold_of[q] != k}
@@ -82,8 +85,8 @@ def run(args):
                   f"{s['halluc']:.3f}  abstain {s['abstain']:.3f}  sel.acc {s['sel_acc']:.3f}  "
                   f"RC {s['RC']:.2f}  LMC {s['LMC']:.2f}")
             rows.append({"lam": lam, "cost_scale": scale, "group": name, **s})
-        print(f"  FQI+g - FQI: {d:+.3f} [{lo:+.3f}, {hi:+.3f}]  (verifier calls for FQI+g = RC; "
-              f"c_ver={args.c_ver * scale:g} each, included in its reward)")
+        print(f"  FQI+g - FQI: {d:+.3f} [{lo:+.3f}, {hi:+.3f}]  (FQI+g pays c_ver="
+              f"{args.c_ver * scale:g} per visited node where the verifier ran)")
         rows.append({"lam": lam, "cost_scale": scale, "group": "FQI+g - FQI",
                      "reward": d, "ci_lo": lo, "ci_hi": hi})
 

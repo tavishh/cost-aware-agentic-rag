@@ -56,14 +56,26 @@ class TreeEnv:
     """One episode = one question. The state is the current node in that question's tree."""
 
     def __init__(self, nodes, roots, lam=1.0, c_ret=0.05, c_llm=0.02, strict=True,
-                 allow_abstain=True, c_ver=0.0):
+                 allow_abstain=True, c_ver=0.0, ver_nodes=None):
         self.nodes, self.roots = nodes, roots
         # c_ver: cost of one grounding-verifier call. Only policies that read the
         # verifier pay it: one call per node reached by RETRIEVE/REWRITE (roots have no evidence).
         self.c_ver = c_ver
+        # ver_nodes: node_ids where the verifier actually executes (status ok or
+        # invalid_claim). Roots and empty answers are not charged. None = every node
+        # reached by RETRIEVE/REWRITE (older behaviour).
+        self.ver_nodes = ver_nodes
         self.allow_abstain = allow_abstain
         self.lam, self.c_ret, self.c_llm, self.strict = lam, c_ret, c_llm, strict
         self.node_id, self.path, self.done, self.final_action = None, [], True, None
+
+    def ver_cost(self, node_id):
+        """Verifier cost of arriving at node_id."""
+        if not self.c_ver:
+            return 0.0
+        if self.ver_nodes is None or node_id in self.ver_nodes:
+            return self.c_ver
+        return 0.0
 
     def reset(self, qid):
         """Start an episode at the root node of question qid."""
@@ -97,10 +109,11 @@ class TreeEnv:
             return self.node_id, 0.0, True, info
 
         # RETRIEVE or REWRITE: move to the child, pay for the retrieval and the new draft.
-        reward = -self.c_ret - self.c_llm - self.c_ver
+        reward = -self.c_ret - self.c_llm
         if action is Action.REWRITE:
             reward -= self.c_llm                      # the extra LLM call that wrote the query
         self.node_id = child_id(self.node_id, action.value)
+        reward -= self.ver_cost(self.node_id)
         self.path.append(self.node_id)
         return self.node_id, reward, False, {}
 
@@ -114,7 +127,7 @@ class TreeEnv:
         return {"correct": correct,
                 "abstained": correct is None,
                 "retrieval_calls": len(self.path) - 1,
-                "verifier_calls": (len(self.path) - 1) if self.c_ver else 0,
+                "verifier_calls": sum(1 for n in self.path[1:] if self.ver_cost(n)),
                 "llm_calls": len(self.path) + rewrites,   # one draft per node + each rewrite
                 "tokens": tokens,
                 "end_node": self.node_id}
