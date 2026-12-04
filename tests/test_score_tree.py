@@ -2,12 +2,11 @@
 missing passages, context order/duplicates, resume and config consistency.
 These test plumbing only, not verifier accuracy."""
 import json
-import sys
 import tempfile
-import types
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest import mock
 
 from verifier.score_nodes import fingerprint
 
@@ -32,9 +31,6 @@ def fake_run(inputs, output, cache_dir, revision="main", claim_mode="v1", device
 
 
 fake_run.calls = 0
-FAKE = types.ModuleType("verifier.experiment")
-FAKE.run = fake_run
-FAKE.LAST_LOAD_S = 0.5
 
 PASSAGES = [{"docid": "d1", "title": "T", "text": "One. Two."},
             {"docid": "d2", "title": "", "text": "Three."}]
@@ -47,7 +43,11 @@ def node(nid, qid, step, answer, ctx):
 
 class ScoreTreeTests(unittest.TestCase):
     def setUp(self):
-        sys.modules["verifier.experiment"] = FAKE
+        # Patch the real module's run() (other test files import verifier.experiment too,
+        # so replacing the module object would not reach the wrapper).
+        patcher = mock.patch.multiple("verifier.experiment", run=fake_run, LAST_LOAD_S=0.5)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         import verifier.score_tree as st
         self.st = st
         self.dir = Path(tempfile.mkdtemp())
