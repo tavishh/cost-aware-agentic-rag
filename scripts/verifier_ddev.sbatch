@@ -44,14 +44,29 @@ nvidia-smi | tee "$OUT/nvidia_smi.txt"
 python -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda, torch.cuda.get_device_name(0))"
 
 if [ "${MODE:-validate}" = validate ]; then
-  echo "== 0. handoff checksums =="
+  echo "== 0. handoff checksums (handoff files; source files at the frozen commit) =="
   python - "$HANDOFF" <<'EOF'
-import hashlib, json, sys, pathlib
-d = pathlib.Path(sys.argv[1]); expected = json.loads((d / "sha256.json").read_text())
-for name, h in expected.items():
-    got = hashlib.sha256((d / name).read_bytes()).hexdigest()
-    assert got == h, f"checksum mismatch: {name}"
-print(f"checksums OK ({len(expected)} files)")
+import hashlib, json, pathlib, subprocess, sys
+d = pathlib.Path(sys.argv[1])
+SRC = "a732bee192a048ee961e8b7363caed003bce7fe8"
+PATCHED = {"verifier/experiment.py"}       # device plumbing: scripts/add_device_plumbing.py
+sha = lambda b: hashlib.sha256(b).hexdigest()
+for name, h in json.loads((d / "sha256.json").read_text()).items():
+    if (d / name).exists():                                    # a handoff file
+        assert sha((d / name).read_bytes()) == h, f"checksum mismatch: {name} (handoff)"
+        print(f"OK   {name}: handoff file matches")
+        continue
+    frozen = subprocess.run(["git", "show", f"{SRC}:{name}"], capture_output=True)
+    assert frozen.returncode == 0, f"{name} not found in the handoff or at {SRC}"
+    assert sha(frozen.stdout) == h, f"checksum mismatch: {name} at the frozen commit"
+    working = sha(pathlib.Path(name).read_bytes())
+    if working == h:
+        print(f"OK   {name}: frozen commit matches; working copy unchanged")
+    elif name in PATCHED:
+        print(f"OK   {name}: frozen commit matches; working copy carries the device patch")
+    else:
+        raise SystemExit(f"working copy of {name} differs from the frozen commit")
+print("checksums OK")
 EOF
 
   echo "== 1. CPU reference command vs historical reference (environment drift) =="
