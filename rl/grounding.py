@@ -14,6 +14,7 @@ logistic-regression correctness predictor, using 5-fold cross-validation grouped
 question (so no question appears in both training and evaluation folds).
 """
 import argparse
+import hashlib
 import json
 import math
 import random
@@ -22,9 +23,17 @@ GROUNDING_FEATURE_NAMES = ["grounding_score", "grounding_available", "grounding_
 USABLE = {"ok", "no_evidence", "empty_answer", "invalid_claim"}
 
 
+def fingerprint(value):
+    """Same as verifier.score_nodes.fingerprint (answer_hash / input_hash)."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
 def load_scores(path, nodes, require_all=True):
-    """{node_id: row}. Rejects duplicates, unknown nodes and unusable rows."""
-    scores = {}
+    """{node_id: row}, combining verifier.integration.load_scores' strict checks
+    (schema, stale answer, wrong context, mixed configs, duplicates, unknown or missing
+    nodes) with support for invalid_claim rows (null score = unavailable, not low)."""
+    scores, config = {}, None
     for line in open(path):
         if not line.strip():
             continue
@@ -34,12 +43,30 @@ def load_scores(path, nodes, require_all=True):
             raise ValueError(f"duplicate score for {nid}")
         if nid not in nodes:
             raise ValueError(f"score for unknown node {nid} (wrong split or retriever?)")
-        if row.get("status") not in USABLE:
-            raise ValueError(f"unusable verifier status for {nid}: {row.get('status')}")
-        value = row.get("grounding_score")
-        if value is not None and not (isinstance(value, (int, float)) and math.isfinite(value)
-                                      and 0 <= value <= 1):
+        if row.get("schema_version") != 1:
+            raise ValueError(f"unsupported verifier schema for {nid}")
+        if row.get("answer_hash") != fingerprint(nodes[nid]["answer_call"]["text"]):
+            raise ValueError(f"stale answer score for {nid}")
+        if "context_docids" in nodes[nid] and row.get("context_docids") != nodes[nid]["context_docids"]:
+            raise ValueError(f"wrong retriever/context for {nid}")
+        if config is not None and row.get("verifier") != config:
+            raise ValueError(f"mixed verifier configurations (at {nid})")
+        config = row.get("verifier")
+        status, value = row.get("status"), row.get("grounding_score")
+        if status not in USABLE:
+            raise ValueError(f"unusable verifier status for {nid}: {status}")
+        if status in ("empty_answer", "invalid_claim"):
+            if value is not None:
+                raise ValueError(f"{status} must have a null score ({nid})")
+            if status == "invalid_claim" and not row.get("claim_issues"):
+                raise ValueError(f"invalid_claim without claim_issues ({nid})")
+        elif (isinstance(value, bool) or not isinstance(value, (int, float))
+              or not math.isfinite(value) or not 0 <= value <= 1):
             raise ValueError(f"grounding score out of range for {nid}: {value}")
+        if not isinstance(row.get("has_evidence"), bool):
+            raise ValueError(f"has_evidence must be boolean ({nid})")
+        if status == "no_evidence" and (value != 0 or row["has_evidence"]):
+            raise ValueError(f"inconsistent no_evidence row ({nid})")
         scores[nid] = row
     if require_all and set(nodes) - set(scores):
         raise ValueError(f"missing scores for {len(set(nodes) - set(scores))} nodes")
