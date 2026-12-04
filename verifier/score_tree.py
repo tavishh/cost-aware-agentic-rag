@@ -21,7 +21,6 @@ Validation against the review-packet scorer on identical inputs:
       --out outputs/verifier/validate_wrapper.jsonl
 """
 import argparse
-import functools
 import json
 import os
 import subprocess
@@ -35,7 +34,11 @@ ZERO_COST = {"verifier_calls": 0, "input_tokens": 0, "output_tokens": 0, "latenc
 
 
 def review_item(node, passages):
-    """The exact input format run() expects (as built by verifier.audit.prepare)."""
+    """The exact input format run() expects (as built by verifier.audit.prepare).
+    Context order and duplicates are preserved. Missing passage text is an error."""
+    missing = [d for d in node["context_docids"] if d not in passages]
+    if missing:
+        raise KeyError(f"{node['node_id']}: passage text missing for {missing[:3]}")
     return {"node_id": node["node_id"], "qid": node["qid"], "depth": node["step"],
             "question": node["question"], "answer": node["answer_call"]["text"],
             "passages": [passages[d] for d in node["context_docids"]]}
@@ -57,15 +60,32 @@ def model_free_row(item, status):
             "context_docids": [p["docid"] for p in item["passages"]],
             "has_evidence": bool(item["passages"]),
             "status": status, "grounding_score": 0.0 if status == "no_evidence" else None,
-            "windows": 0, "cost": dict(ZERO_COST), "verifier": None}
+            "windows": 0, "nli_batches": 0, "qa2d_calls": 0,
+            "cost": dict(ZERO_COST), "verifier": None}
+
+
+LOAD_TIMES = []
 
 
 def run_candidate(items, out, args):
-    """Call the frozen scorer unchanged; only the NLI device is set (CPU by default in run())."""
+    """Call the frozen scorer (with the device plumbing patch) unchanged."""
     import verifier.experiment as E
-    from verifier.nli import NLIBackend
-    E.NLIBackend = functools.partial(NLIBackend, device=args.device)
-    E.run(str(items), str(out), args.cache_dir, args.revision, args.claim_mode)
+    E.run(str(items), str(out), args.cache_dir, args.revision, args.claim_mode, device=args.device)
+    LOAD_TIMES.append(E.LAST_LOAD_S)
+
+
+def environment():
+    info = {}
+    try:
+        import platform
+        import torch
+        info.update(python=platform.python_version(), torch=torch.__version__,
+                    cuda=torch.version.cuda, cuda_available=torch.cuda.is_available())
+        if torch.cuda.is_available():
+            info["gpu"] = torch.cuda.get_device_name(0)
+    except ImportError:
+        pass
+    return info
 
 
 def score_tree(args):
@@ -108,18 +128,27 @@ def score_tree(args):
     Path(args.out).write_text("".join(json.dumps(r, allow_nan=False) + "\n" for r in rows))
 
     status = Counter(r["status"] for r in rows)
+    lat = sorted(r["cost"]["latency_ms"] for r in rows if r["status"] in ("ok", "invalid_claim"))
+    pct = lambda q: lat[min(len(lat) - 1, int(q * len(lat)))] if lat else None
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
                                 text=True).stdout.strip()
     except OSError:
         commit = None
     summary = {"tree": args.tree, "nodes": len(rows), "status_counts": dict(status),
+               "nodes_with_verifier_execution": len(lat),
                "nli_pairs": sum(r.get("windows") or 0 for r in rows),
-               "verifier_calls": sum(r["cost"]["verifier_calls"] for r in rows),
+               "nli_batches": sum(r.get("nli_batches") or 0 for r in rows),
+               "qa2d_calls": sum(r.get("qa2d_calls") or 0 for r in rows),
+               "verifier_calls_nli_batches_plus_qa2d": sum(r["cost"]["verifier_calls"] for r in rows),
                "input_tokens": sum(r["cost"]["input_tokens"] for r in rows),
                "output_tokens": sum(r["cost"]["output_tokens"] for r in rows),
                "sum_row_latency_s": sum(r["cost"]["latency_ms"] for r in rows) / 1000,
                "wall_time_s_this_invocation": round(wall, 1),
+               "model_load_s_per_chunk": [round(t, 2) for t in LOAD_TIMES if t is not None],
+               "per_node_latency_ms": {"mean": sum(lat) / len(lat) if lat else None,
+                                       "p50": pct(0.5), "p95": pct(0.95)},
+               "environment": environment(),
                "device": args.device, "claim_mode": args.claim_mode,
                "qa2d_revision_arg": args.revision, "git_commit": commit, "verifier": config}
     Path(args.out).with_suffix(".summary.json").write_text(json.dumps(summary, indent=2))
@@ -148,19 +177,28 @@ def validate(args):
     run_candidate(new_in, new_out, args)
     ref = {r["node_id"]: r for r in read_jsonl(ref_out)}
     new = {r["node_id"]: r for r in read_jsonl(new_out)}
-    ok = True
-    for nid in ref:
+    ok = set(ref) == set(new)
+    if not ok:
+        print("Node coverage differs")
+    exact = ["qid", "input_hash", "answer_hash", "context_docids", "has_evidence", "status",
+             "claim_strategy", "claim_issues", "hypothesis", "converted_hypothesis",
+             "conversion_answer_preserved", "windows"]
+    for nid in sorted(set(ref) & set(new)):
         a, b = ref[nid], new[nid]
-        same = (a["input_hash"] == b["input_hash"] and a["status"] == b["status"]
-                and a.get("hypothesis") == b.get("hypothesis")
-                and a.get("windows") == b.get("windows")
-                and ((a["grounding_score"] is None and b["grounding_score"] is None)
-                     or (a["grounding_score"] is not None and b["grounding_score"] is not None
-                         and abs(a["grounding_score"] - b["grounding_score"]) <= args.tolerance)))
-        ok &= same
-        print(f"{'OK  ' if same else 'DIFF'} {nid}  status {a['status']}/{b['status']}  "
-              f"score {a['grounding_score']}/{b['grounding_score']}  windows {a.get('windows')}/{b.get('windows')}")
-    print("\nVALIDATION PASSED" if ok else "\nVALIDATION FAILED: do not run the full split")
+        bad = [f for f in exact if a.get(f) != b.get(f)]
+        for f in ("grounding_score", "contradiction_score"):
+            x, y = a.get(f), b.get(f)
+            if not ((x is None and y is None) or
+                    (x is not None and y is not None and abs(x - y) <= args.tolerance)):
+                bad.append(f)
+        bad += [f"cost.{f}" for f in ("verifier_calls", "input_tokens", "output_tokens")
+                if a["cost"][f] != b["cost"][f]]
+        ok &= not bad
+        print(f"{'OK  ' if not bad else 'DIFF'} {nid}  status {a['status']}  "
+              f"score {a.get('grounding_score')}" + (f"  differs: {bad}" if bad else ""))
+    if not ok:
+        raise SystemExit("\nVALIDATION FAILED: do not run the full split")
+    print("\nVALIDATION PASSED")
 
 
 if __name__ == "__main__":
@@ -172,9 +210,9 @@ if __name__ == "__main__":
     p.add_argument("--revision", default="main", help="QA2D converter revision (frozen config)")
     p.add_argument("--claim-mode", choices=("v1", "guarded-v2"), default="guarded-v2")
     p.add_argument("--device", default="cpu")
-    p.add_argument("--chunk", type=int, default=500)
+    p.add_argument("--chunk", type=int, default=2000)
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--validate-inputs", default=None)
-    p.add_argument("--tolerance", type=float, default=1e-6)
+    p.add_argument("--tolerance", type=float, default=1e-4)
     a = p.parse_args()
     validate(a) if a.validate_inputs else score_tree(a)

@@ -34,21 +34,34 @@ def sentence_premises(passages):
     return list(dict.fromkeys(result))
 
 
-def run(inputs, output, cache_dir, revision="main", claim_mode="v1"):
+LAST_LOAD_S = None   # model-load time of the latest run(), for execution logging
+
+
+def run(inputs, output, cache_dir, revision="main", claim_mode="v1", device="cpu"):
+    global LAST_LOAD_S
     import torch
+    if device != "cpu":
+        torch.backends.cuda.matmul.allow_tf32 = False   # float32 parity with CPU
+        torch.backends.cudnn.allow_tf32 = False
+    load_start = time.perf_counter()
     from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
     output = Path(output)
     if output.exists():
         raise FileExistsError("use a new experiment output")
     name = "domenicrosati/QA2D-t5-small"
     tokenizer = AutoTokenizer.from_pretrained(name, revision=revision, cache_dir=cache_dir)
-    converter = AutoModelForSeq2SeqLM.from_pretrained(name, revision=revision, cache_dir=cache_dir).eval()
-    backend = NLIBackend(revision="fa2804872c3b4bd748f38c0185cc85775361e735", cache_dir=cache_dir)
+    converter = AutoModelForSeq2SeqLM.from_pretrained(name, revision=revision, cache_dir=cache_dir).eval().to(device)
+    backend = NLIBackend(revision="fa2804872c3b4bd748f38c0185cc85775361e735", cache_dir=cache_dir,
+                         device=device)
+    if device != "cpu":
+        torch.cuda.synchronize()
+    LAST_LOAD_S = time.perf_counter() - load_start
     config = {**backend.config, "method": "experimental_qa2d_sentencepair_max_v1",
               "converter": name, "converter_revision": converter.config._commit_hash,
               "converter_preprocessing": "lowercase_punctuation_to_space_v1",
               "num_beams": 4, "max_new_tokens": 128,
-              "conversion_guard": "all answer content tokens or fallback raw QA"}
+              "conversion_guard": "all answer content tokens or fallback raw QA",
+              "converter_device": device}
     if claim_mode == "guarded-v2":
         config.update(method="experimental_guarded_sentencepair_max_v2",
                       conversion_guard=CLAIM_VERSION, failure_policy="null score; invalid_claim")
@@ -63,7 +76,7 @@ def run(inputs, output, cache_dir, revision="main", claim_mode="v1"):
                 if encoded["input_ids"].shape[1] > 512:
                     raise ValueError("conversion input too long")
                 with torch.inference_mode():
-                    generated = converter.generate(**encoded, max_new_tokens=128, num_beams=4, do_sample=False)
+                    generated = converter.generate(**{k: v.to(device) for k, v in encoded.items()}, max_new_tokens=128, num_beams=4, do_sample=False)
                 claim = tokenizer.decode(generated[0], skip_special_tokens=True)
                 conversion_calls, input_tokens, output_tokens = 1, int(encoded["attention_mask"].sum()), int(generated.shape[1]-1)
                 if claim_mode == "guarded-v2":
@@ -72,12 +85,15 @@ def run(inputs, output, cache_dir, revision="main", claim_mode="v1"):
                 claim = decision.text
             preserved = not decision.issues if decision else preserves_answer(item["answer"], claim)
             hypothesis = decision.text if decision else (claim if preserved else f"Question: {item['question']}\nAnswer: {item['answer']}")
+            if device != "cpu":
+                torch.cuda.synchronize()
             conversion_ms = (time.perf_counter()-start)*1000
             if decision and decision.issues:
                 result = {"grounding_score": None, "cost": {"verifier_calls": 0,
                           "input_tokens": 0, "output_tokens": 0, "latency_ms": 0.0}}
             else:
                 result = backend.score_premises(hypothesis, sentence_premises(item["passages"]))
+            nli_batches = result["cost"]["verifier_calls"]   # NLI forward batches only
             result["cost"]["verifier_calls"] += conversion_calls
             result["cost"]["input_tokens"] += input_tokens
             result["cost"]["output_tokens"] += output_tokens
@@ -87,6 +103,7 @@ def run(inputs, output, cache_dir, revision="main", claim_mode="v1"):
                 f"Wikipedia Title: {p['title']}\n{p['text']}" if p.get("title") else p["text"]}
                 for p in item["passages"]]
             row = {"schema_version": 1, "node_id": item["node_id"], "qid": item["qid"],
+                   "nli_batches": nli_batches, "qa2d_calls": conversion_calls,
                    "input_hash": fingerprint(full_input), "answer_hash": fingerprint(item["answer"]),
                    "context_docids": [p["docid"] for p in item["passages"]], "has_evidence": True,
                    "status": "invalid_claim" if decision and decision.issues else "ok",
