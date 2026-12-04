@@ -55,6 +55,9 @@ def fqi(nodes, roots, idx, X, M, args):
         if n["qid"] in roots:
             by_depth[n["step"]].append(node_id)
 
+    c_ver = getattr(args, "c_ver", 0.0)          # verifier cost, only for grounding runs
+    ver_nodes = getattr(args, "ver_nodes", None)  # nodes where the verifier executes
+    ver = lambda n: c_ver if c_ver and (ver_nodes is None or n in ver_nodes) else 0.0
     step_cost = {RETRIEVE: -args.c_ret - args.c_llm,
                  REWRITE: -args.c_ret - 2 * args.c_llm}
     value, nets = {}, {}
@@ -69,7 +72,8 @@ def fqi(nodes, roots, idx, X, M, args):
             Y[r, ANSWER] = 1.0 if correct else -args.lam
             for col, tag in ((RETRIEVE, "RETRIEVE"), (REWRITE, "REWRITE")):
                 if Md[r, col]:
-                    Y[r, col] = step_cost[col] + value[child_id(node_id, tag)]
+                    child = child_id(node_id, tag)
+                    Y[r, col] = step_cost[col] - ver(child) + value[child]
         nets[d] = fit_depth(Xd, Md, Y, args)
         with torch.no_grad():
             v = q_values(nets[d], Xd, Md).max(1).values

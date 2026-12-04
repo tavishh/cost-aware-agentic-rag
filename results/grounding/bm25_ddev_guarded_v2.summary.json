@@ -1,0 +1,57 @@
+{
+  "tree": "outputs/tree/nq_ddev_dpr_tree15_Llama-3.1-8B-Instruct_accumulate.jsonl",
+  "nodes": 7500,
+  "status_counts": {
+    "no_evidence": 500,
+    "ok": 6722,
+    "invalid_claim": 278
+  },
+  "nodes_with_verifier_execution": 7000,
+  "nli_pairs": 695394,
+  "nli_batches": 89874,
+  "qa2d_calls": 5054,
+  "verifier_calls_nli_batches_plus_qa2d": 94928,
+  "input_tokens": 34659171,
+  "output_tokens": 85349,
+  "sum_row_latency_s": 695.4315644581802,
+  "wall_time_s_this_invocation": 709.2,
+  "model_load_s_per_chunk": [
+    4.11,
+    0.34,
+    0.81,
+    0.34
+  ],
+  "per_node_latency_ms": {
+    "mean": 99.3473663511686,
+    "p50": 100.18232208676636,
+    "p95": 152.8252309653908
+  },
+  "environment": {
+    "python": "3.12.10",
+    "torch": "2.15.0+cu132",
+    "cuda": "13.2",
+    "cuda_available": true,
+    "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+  },
+  "device": "cuda",
+  "claim_mode": "guarded-v2",
+  "qa2d_revision_arg": "7ab48a9ef42f3c75b7098da485c13c3e756f1736",
+  "git_commit": "8dde9af30099b597b2f5f1ff0b4db201eb1c8cfe",
+  "verifier": {
+    "method": "experimental_guarded_sentencepair_max_v2",
+    "model": "cross-encoder/nli-deberta-v3-small",
+    "revision": "fa2804872c3b4bd748f38c0185cc85775361e735",
+    "max_length": 512,
+    "stride": 64,
+    "batch_size": 8,
+    "device": "cuda",
+    "converter": "domenicrosati/QA2D-t5-small",
+    "converter_revision": "7ab48a9ef42f3c75b7098da485c13c3e756f1736",
+    "converter_preprocessing": "lowercase_punctuation_to_space_v1",
+    "num_beams": 4,
+    "max_new_tokens": 128,
+    "conversion_guard": "literal_answer_scope_guard_v2",
+    "converter_device": "cuda",
+    "failure_policy": "null score; invalid_claim"
+  }
+}
