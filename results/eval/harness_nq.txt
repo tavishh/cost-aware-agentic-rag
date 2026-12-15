@@ -1,0 +1,28 @@
+
+=== retriever: bm25 ===
+[dev]
+  never retrieve (root)                strict=0.334 (sub 0.340)  tokens(in+out)=    72  n=500
+  retrieve once (R)                    strict=0.488 (sub 0.490)  tokens(in+out)=   796  n=500
+  retrieve 3 times (R/R/R)             strict=0.542 (sub 0.544)  tokens(in+out)=  2246  n=500
+[test]
+  never retrieve (root)                strict=0.330 (sub 0.338)  tokens(in+out)=    72  n=500
+  retrieve once (R)                    strict=0.450 (sub 0.456)  tokens(in+out)=   795  n=500
+  retrieve 3 times (R/R/R)             strict=0.494 (sub 0.498)  tokens(in+out)=  2246  n=500
+[dev] best fixed path: R/R/W  strict=0.566
+  [test] best fixed path (R/R/W)       strict=0.542 (sub 0.548)  tokens(in+out)=  2423  n=500
+[test] accuracy oracle (strict), all paths: 0.716   retrieve only: 0.606
+[test] accuracy oracle (sub), all paths: 0.722   retrieve only: 0.610
+
+=== retriever: e5 ===
+[dev]
+  never retrieve (root)                strict=0.334 (sub 0.340)  tokens(in+out)=    72  n=500
+  retrieve once (R)                    strict=0.622 (sub 0.628)  tokens(in+out)=   800  n=500
+  retrieve 3 times (R/R/R)             strict=0.624 (sub 0.632)  tokens(in+out)=  2262  n=500
+[test]
+  never retrieve (root)                strict=0.330 (sub 0.338)  tokens(in+out)=    72  n=500
+  retrieve once (R)                    strict=0.604 (sub 0.618)  tokens(in+out)=   799  n=500
+  retrieve 3 times (R/R/R)             strict=0.618 (sub 0.634)  tokens(in+out)=  2259  n=500
+[dev] best fixed path: R/W/W  strict=0.652
+  [test] best fixed path (R/W/W)       strict=0.608 (sub 0.622)  tokens(in+out)=  2560  n=500
+[test] accuracy oracle (strict), all paths: 0.740   retrieve only: 0.688
+[test] accuracy oracle (sub), all paths: 0.746   retrieve only: 0.696

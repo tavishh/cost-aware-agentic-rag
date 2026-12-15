@@ -1,3 +1,12 @@
+"""Baseline evaluation harness (Role 2- Debbie).
+
+Run from the repo root (paths are relative to outputs/tree/):
+    python3 eval/harness.py
+Strict InAcc is the main metric; substring InAcc is shown in brackets.
+tokens(in+out) = average input + output tokens per question.
+The oracle here is an accuracy oracle (any path correct), not the RL reward oracle.
+"""
+
 import json, os, sys
 from collections import defaultdict
 
@@ -43,7 +52,7 @@ def best_fixed(dev):
     return min(cands, key=lambda p: (-sc[p]["strict"], sc[p]["tin"])), sc
 
 def show(label, s):
-    print(f"  {label:36} strict={s['strict']:.3f} (sub {s['sub']:.3f})  tokens={s['tokens']:6.0f}  n={s['n']}")
+    print(f"  {label:36} strict={s['strict']:.3f} (sub {s['sub']:.3f})  tokens(in+out)={s['tokens']:6.0f}  n={s['n']}")
 
 for name, f in FILES.items():
     dev, test = load(f["dev"]), load(f["test"])
@@ -60,5 +69,5 @@ for name, f in FILES.items():
 
     ret_only = ["root", "R", "R/R", "R/R/R"]
     for which in ("strict", "sub"):
-        print(f"[test] oracle ({which}), all paths: {oracle(test, list(test), which):.3f}   "
+        print(f"[test] accuracy oracle ({which}), all paths: {oracle(test, list(test), which):.3f}   "
               f"retrieve only: {oracle(test, ret_only, which):.3f}")
