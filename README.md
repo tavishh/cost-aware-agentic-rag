@@ -57,7 +57,7 @@ pip install -r requirements.txt              # RL and evaluation
 pip install -r requirements-verifier.txt     # only to run the grounding verifier
 ```
 
-Download the cached trees into `outputs/tree/` (NQ with BM25 and e5, and the multi-hop datasets). Both Hugging Face datasets are private: team members log in with `hf auth login`; others can request access.
+Download the cached trees into `outputs/tree/` (NQ with BM25 and e5, and the multi-hop datasets). Both Hugging Face datasets are public.
 
 ```bash
 hf download cost-aware-rag/nq-tree15-llama31 --repo-type dataset --local-dir outputs/tree
