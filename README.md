@@ -57,10 +57,18 @@ pip install -r requirements.txt              # RL and evaluation
 pip install -r requirements-verifier.txt     # only to run the grounding verifier
 ```
 
-Download the cached trees into `outputs/tree/`:
+Download the cached trees into `outputs/tree/` (NQ with BM25 and e5, and the multi-hop datasets). Both Hugging Face datasets are private: team members log in with `hf auth login`; others can request access.
 
 ```bash
 hf download cost-aware-rag/nq-tree15-llama31 --repo-type dataset --local-dir outputs/tree
+hf download cost-aware-rag/mh-tree15-llama31 --repo-type dataset --local-dir outputs/tree
+```
+
+The grounding-verifier scores for the exploratory grounding check are committed in compressed form:
+
+```bash
+mkdir -p outputs/verifier
+gunzip -c results/grounding/bm25_ddev_guarded_v2.jsonl.gz > outputs/verifier/bm25_ddev_guarded_v2.jsonl
 ```
 
 All commands below run from the repo root.
@@ -89,7 +97,7 @@ python3 -m rl.sweep \
   --lams 0.5 --seeds 0 --out outputs/rl/check
 ```
 
-Expected on NQ BM25 dev at λ = 0.5: retrieve once +0.162, threshold +0.200, FQI +0.217, oracle +0.688.
+Expected on NQ BM25 dev at λ = 0.5: retrieve once +0.162, threshold +0.200, oracle +0.688, and FQI about +0.21 (5-seed range +0.207 to +0.221 in `results/nq/sweep_bm25_5seeds.csv`). A single FQI seed can differ across hardware and PyTorch versions; the fixed policies and the oracle are exact.
 
 **Full protocol for one dataset** (λ sweep with 5 FQI seeds, cost sweeps with and without abstention). The test phase refuses to run before the dev phase and refuses to run twice, so each test set is evaluated once:
 
@@ -112,7 +120,7 @@ python3 -m rl.grounding --tree $DV --scores $G                          # correc
 python3 -m rl.crossfit --tree $DV --scores $G --c_ver 0 --out outputs/rl/crossfit_ddev   # crossfit_ddev_cver0.csv
 ```
 
-The score file comes from the frozen verifier run with `scripts/verifier_ddev.sbatch` (GPU); see [verifier/README.md](verifier/README.md) and [docs/role3_contract.md](docs/role3_contract.md).
+The score file was produced by the frozen verifier with `scripts/verifier_ddev.sbatch` (GPU) and is committed as `results/grounding/bm25_ddev_guarded_v2.jsonl.gz` (see Setup); see [verifier/README.md](verifier/README.md) and [docs/role3_contract.md](docs/role3_contract.md).
 
 **Rebuilding the trees** (Role 1, GPU with vLLM and Pyserini) is documented in [cache/README.md](cache/README.md). Tree-level summaries are in `results/trees/tree15_summaries_strict.txt`.
 
