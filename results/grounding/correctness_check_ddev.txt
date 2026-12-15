@@ -1,0 +1,13 @@
+nodes: 7500  correct drafts: 0.519  statuses: invalid_claim=278, no_evidence=500, ok=6722
+
+(1) grounding score alone, 6722 nodes with evidence: AUC 0.610  (0.5 = no signal)
+    depth 1: AUC 0.606  (964 nodes)
+    depth 2: AUC 0.612  (1923 nodes)
+    depth 3: AUC 0.605  (3835 nodes)
+
+(2) predicting draft correctness, 5-fold CV grouped by question:
+    17 features      AUC 0.744 ± 0.038
+    17 + grounding   AUC 0.743 ± 0.038
+    gain from grounding: -0.001 (per fold: +0.002, -0.001, +0.001, +0.003, -0.012)
+
+A clear, consistent gain in (2) is the signal that the score is worth adding to FQI.
