@@ -63,7 +63,7 @@ def fqi(nodes, roots, idx, X, M, args):
     value, nets = {}, {}
     for d in (3, 2, 1, 0):
         ids = by_depth[d]
-        rows = torch.tensor([idx[i] for i in ids])
+        rows = torch.tensor([idx[i] for i in ids], dtype=torch.long)
         Xd, Md = X[rows], M[rows]
         Y = torch.zeros(len(ids), len(ACTIONS))
         for r, node_id in enumerate(ids):
