@@ -1,0 +1,5 @@
+# RL policies, evaluation harness and plots. The verifier has its own requirements-verifier.txt;
+# rebuilding the trees (cache/, retrieval/) additionally needs vLLM and Pyserini, see cache/README.md.
+torch>=2.6,<3
+numpy>=1.26
+matplotlib>=3.8
