@@ -13,6 +13,7 @@ from verifier.score_nodes import fingerprint
 
 def fake_run(inputs, output, cache_dir, revision="main", claim_mode="v1", device="cpu"):
     """Stands in for verifier.experiment.run: 'bad' answers become invalid_claim."""
+    from verifier.score_tree import full_input
     fake_run.calls += 1
     with open(output, "x") as f:
         for line in open(inputs):
@@ -20,6 +21,7 @@ def fake_run(inputs, output, cache_dir, revision="main", claim_mode="v1", device
             bad = "bad" in it["answer"]
             f.write(json.dumps({
                 "schema_version": 1, "node_id": it["node_id"], "qid": it["qid"],
+                "input_hash": fingerprint(full_input(it)),
                 "answer_hash": fingerprint(it["answer"]),
                 "context_docids": [p["docid"] for p in it["passages"]], "has_evidence": True,
                 "status": "invalid_claim" if bad else "ok",
@@ -104,6 +106,41 @@ class ScoreTreeTests(unittest.TestCase):
         before = fake_run.calls
         self.st.score_tree(self.args(chunk=1))
         self.assertEqual(fake_run.calls, before)
+
+    def test_resume_rejects_changed_answer(self):
+        # Arja's reproduction: score with chunk=1, change q/R's answer, rerun in the same dir.
+        self.st.score_tree(self.args(chunk=1))
+        self.nodes[1] = node("q/R", "q", 1, "B", ["d1", "d2", "d1"])
+        self.write_tree(self.nodes)
+        with self.assertRaisesRegex(ValueError, "inputs changed"):
+            self.st.score_tree(self.args(chunk=1))
+
+    def test_resume_rejects_changed_settings(self):
+        self.st.score_tree(self.args(chunk=1))
+        for change in (dict(revision="other"), dict(claim_mode="v1"), dict(device="cuda"),
+                       dict(chunk=2)):
+            with self.assertRaises(SystemExit):
+                self.st.score_tree(self.args(**{"chunk": 1, **change}))
+
+    def test_resume_rejects_stale_rows(self):
+        self.st.score_tree(self.args(chunk=1))
+        out = self.dir / "out" / "s.work" / "chunk_0000_scores.jsonl"
+        row = json.loads(out.read_text())
+        row["answer_hash"] = fingerprint("old answer")
+        out.write_text(json.dumps(row) + "\n")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.st.score_tree(self.args(chunk=1))
+
+    def test_rejects_extra_chunks_and_old_work_dirs(self):
+        self.st.score_tree(self.args(chunk=1))
+        work = self.dir / "out" / "s.work"
+        (work / "chunk_0009_scores.jsonl").write_text("")
+        with self.assertRaisesRegex(ValueError, "another run"):
+            self.st.score_tree(self.args(chunk=1))
+        (work / "chunk_0009_scores.jsonl").unlink()
+        (work / "run_config.json").unlink()                  # a work dir from before this check
+        with self.assertRaises(SystemExit):
+            self.st.score_tree(self.args(chunk=1))
 
 
 if __name__ == "__main__":

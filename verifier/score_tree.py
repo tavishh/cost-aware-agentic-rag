@@ -10,6 +10,11 @@ This wrapper only
   * runs in resumable chunks, merges rows in tree order, and writes a run summary
     (status counts, NLI pair counts from `windows`, latency, wall time, commit, device).
 
+Resume is strict: a finished chunk is reused only if its saved inputs equal the current
+inputs, its rows cover exactly the chunk's nodes with matching input/answer hashes, and the
+run settings (claim mode, QA2D revision, device, chunk size) equal those recorded in
+<out>.work/run_config.json. Any mismatch stops the run; use a fresh --out instead.
+
 Usage (from the repo root, on a GPU node):
   python -m verifier.score_tree --tree <ddev tree> --passages outputs/tree/passages_final.jsonl \
       --out outputs/verifier/bm25_ddev_candidate.jsonl --cache-dir <model cache> \
@@ -65,6 +70,35 @@ def model_free_row(item, status):
 
 
 LOAD_TIMES = []
+RUN_KEYS = ("claim_mode", "revision", "device", "chunk")
+
+
+def check_run_config(work, args):
+    """Record the run settings once; refuse to resume under different settings."""
+    cfg = {k: getattr(args, k) for k in RUN_KEYS}
+    path = work / "run_config.json"
+    if path.exists():
+        old = json.loads(path.read_text())
+        if old != cfg:
+            raise SystemExit(f"{work} was created with {old}, not {cfg}. Use a fresh --out.")
+    elif any(work.glob("chunk_*")):
+        raise SystemExit(f"{work} has chunks but no run_config.json (older run). Use a fresh --out.")
+    else:
+        path.write_text(json.dumps(cfg, sort_keys=True))
+
+
+def check_chunk(inp, out, chunk, text):
+    """A scored chunk must match the current inputs exactly; otherwise refuse to reuse it."""
+    if not inp.exists() or inp.read_text() != text:
+        raise ValueError(f"{out.name}: inputs changed since this chunk was scored. Use a fresh --out.")
+    rows = {r["node_id"]: r for r in read_jsonl(out)}
+    if set(rows) != {it["node_id"] for it in chunk}:
+        raise ValueError(f"{out.name}: rows do not cover exactly this chunk's nodes")
+    for it in chunk:
+        r = rows[it["node_id"]]
+        if (r.get("answer_hash") != fingerprint(it["answer"])
+                or r.get("input_hash") != fingerprint(full_input(it))):
+            raise ValueError(f"{out.name}: stale score for {it['node_id']}. Use a fresh --out.")
 
 
 def run_candidate(items, out, args):
@@ -98,24 +132,37 @@ def score_tree(args):
     items = [review_item(n, passages) for n in nodes]
 
     to_score = [it for it in items if it["passages"] and it["answer"].strip()]
+    check_run_config(work, args)
     start = time.time()
+    expected = []
     for c in range(0, len(to_score), args.chunk):
         chunk = to_score[c:c + args.chunk]
         inp, out = work / f"chunk_{c // args.chunk:04d}_inputs.jsonl", work / f"chunk_{c // args.chunk:04d}_scores.jsonl"
+        expected.append(out)
+        text = "".join(json.dumps(it) + "\n" for it in chunk)
         if out.exists() and sum(1 for _ in open(out)) == len(chunk):
-            continue                                     # finished earlier: resume
+            check_chunk(inp, out, chunk, text)           # finished earlier: reuse only if unchanged
+            continue
         if out.exists():
             out.unlink()                                 # incomplete chunk: redo it
-        inp.write_text("".join(json.dumps(it) + "\n" for it in chunk))
+        inp.write_text(text)
         run_candidate(inp, out, args)
+        check_chunk(inp, out, chunk, text)               # the new chunk covers exactly its nodes
         print(f"chunk {c // args.chunk + 1}: {min(c + args.chunk, len(to_score))}/{len(to_score)} "
               f"scored nodes  ({time.time() - start:.0f}s)", flush=True)
     wall = time.time() - start
 
+    extra = sorted(set(work.glob("chunk_*_scores.jsonl")) - set(expected))
+    if extra:
+        raise ValueError(f"unexpected chunk files from another run: {[f.name for f in extra[:3]]}. "
+                         "Use a fresh --out.")
     scored = {}
-    for f in sorted(work.glob("chunk_*_scores.jsonl")):
+    for f in expected:
         for r in read_jsonl(f):
             scored[r["node_id"]] = r
+    configs = {json.dumps(r["verifier"], sort_keys=True) for r in scored.values()}
+    if len(configs) > 1:
+        raise ValueError("mixed verifier configurations across chunks. Use a fresh --out.")
     config = next(iter(scored.values()))["verifier"] if scored else None
     rows = []
     for it in items:
