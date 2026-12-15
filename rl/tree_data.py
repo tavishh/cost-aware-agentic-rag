@@ -3,8 +3,10 @@ import json
 from collections import Counter
 
 # Fields the environment and feature code need; everything else is dropped to save memory.
+# context_docids is not a feature: rl.grounding uses it to check that verifier scores
+# were computed on the same passages the answer saw.
 KEEP = ("node_id", "qid", "parent_id", "step", "action", "question", "gold",
-        "retrievals", "answer_call", "rewrite_call")
+        "retrievals", "answer_call", "rewrite_call", "context_docids")
 
 CHILD_TAG = {"RETRIEVE": "R", "REWRITE": "W"}
 
