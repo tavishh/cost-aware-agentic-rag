@@ -14,30 +14,25 @@ logistic-regression correctness predictor, using 5-fold cross-validation grouped
 question (so no question appears in both training and evaluation folds).
 """
 import argparse
-import hashlib
-import json
 import math
 import random
 
-GROUNDING_FEATURE_NAMES = ["grounding_score", "grounding_available", "grounding_has_evidence"]
+# Shared with the verifier, so the hash, the JSONL reader and the feature layout
+# cannot drift apart. These imports are light: no model is loaded.
+from verifier.integration import GROUNDING_FEATURE_NAMES, grounding_features
+from verifier.score_nodes import fingerprint, read_jsonl
+
 USABLE = {"ok", "no_evidence", "empty_answer", "invalid_claim"}
 
 
-def fingerprint(value):
-    """Same as verifier.score_nodes.fingerprint (answer_hash / input_hash)."""
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-
-
 def load_scores(path, nodes, require_all=True):
-    """{node_id: row}, combining verifier.integration.load_scores' strict checks
+    """{node_id: row}. Same strict checks as verifier.integration.load_scores
     (schema, stale answer, wrong context, mixed configs, duplicates, unknown or missing
-    nodes) with support for invalid_claim rows (null score = unavailable, not low)."""
+    nodes), plus support for invalid_claim rows, which that loader rejects: the frozen
+    guarded-v2 run marks 278 BM25 ddev nodes invalid_claim, and RL treats their null
+    score as unavailable, not low. Kept here rather than changing the Role 3 loader."""
     scores, config = {}, None
-    for line in open(path):
-        if not line.strip():
-            continue
-        row = json.loads(line)
+    for row in read_jsonl(path):
         nid = row["node_id"]
         if nid in scores:
             raise ValueError(f"duplicate score for {nid}")
@@ -71,16 +66,6 @@ def load_scores(path, nodes, require_all=True):
     if require_all and set(nodes) - set(scores):
         raise ValueError(f"missing scores for {len(set(nodes) - set(scores))} nodes")
     return scores
-
-
-def grounding_features(scores, node_id):
-    """[score (0 if unavailable), available (0/1), has_evidence (0/1)]."""
-    row = scores.get(node_id)
-    if row is None:
-        return [0.0, 0.0, 0.0]
-    value = row.get("grounding_score")
-    return [float(value) if value is not None else 0.0,
-            float(value is not None), float(bool(row.get("has_evidence")))]
 
 
 # ---------------- usefulness check ----------------
