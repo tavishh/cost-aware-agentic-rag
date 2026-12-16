@@ -1,0 +1,26 @@
+NQ retrieval Hit@k, Adaptive-RAG test split (500 questions), Wikipedia DPR 100-word passages.
+
+Hit@k = share of questions where at least one of the top-k passages contains a gold
+answer string: whole-word match after lowercasing, removing accents and replacing
+punctuation with spaces (retrieval/bm25.py has_answer, "word-boundary-v2"). It is an
+answer-string match, not a gold-passage match.
+BM25: Pyserini 1.6.0, wikipedia-dpr-100w index.
+e5: intfloat/e5-base-v2, exact inner-product search (fp16) over the same passages,
+with has_answer added by the same function (retrieval/e5_add_has_answer.py).
+
+Produced by (from the repo root):
+  python3 -m retrieval.compare_hitk \
+    --bm25 outputs/retrieval/nq_arag_test_bm25_top50.jsonl \
+    --e5   outputs/retrieval/nq_arag_test_e5_top50.jsonl
+
+BM25  @1=30.0  @5=52.2  @10=62.0  @20=69.4  @50=78.6
+e5    @1=62.4  @5=85.4  @10=91.0  @20=94.2  @50=96.4
+RRF   @1=44.8  @5=76.4  @10=87.4  @20=93.2  @50=96.0
+@5 only-BM25=17  only-e5=183
+
+RRF fusion was explored and dropped; it is not used elsewhere in the project.
+
+Cross-check from the public tree datasets (the R node's retrieval is the top-5 for the
+original question; files nq_arag_test_tree15_* and nq_arag_test_e5_tree15_*):
+BM25  @5=52.2  (n=500)
+e5    @5=85.4  (n=500)

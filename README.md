@@ -129,6 +129,7 @@ The score file was produced by the frozen verifier with `scripts/verifier_ddev.s
 | File | Produced by |
 |---|---|
 | `results/eval/harness_nq.txt` | `eval/harness.py` |
+| `results/retrieval/hitk_nq_test.txt` | `retrieval/compare_hitk.py` (NQ test Hit@k, BM25 vs e5) |
 | `results/trees/tree15_summaries_strict.txt` | `cache/tree_summary.py` |
 | `results/{nq,hotpotqa,2wiki,musique}/` | `rl.sweep` / `scripts/run_protocol.sh` |
 | `results/summary/test_summary.{md,png}` | `rl.aggregate` |
