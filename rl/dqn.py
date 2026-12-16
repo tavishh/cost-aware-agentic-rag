@@ -31,11 +31,12 @@ class QNet(nn.Module):
         return self.net(x)
 
 
-def featurize(nodes, scaler, allow_abstain=True):
-    """Precompute scaled features and action masks for every node, once."""
+def featurize(nodes, scaler, allow_abstain=True, extra=None):
+    """Precompute scaled features and action masks for every node, once.
+    extra(node_id) -> list of additional features (e.g. grounding), appended in order."""
     ids = list(nodes)
-    X = torch.tensor([scaler.transform(node_features(nodes, i)) for i in ids],
-                     dtype=torch.float32)
+    rows = [node_features(nodes, i) + (extra(i) if extra else []) for i in ids]
+    X = torch.tensor([scaler.transform(r) for r in rows], dtype=torch.float32)
     M = torch.tensor([action_mask(nodes, i, allow_abstain) for i in ids], dtype=torch.bool)
     return {i: k for k, i in enumerate(ids)}, X, M
 

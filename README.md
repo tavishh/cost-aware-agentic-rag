@@ -1,129 +1,150 @@
 # cost-aware-agentic-rag
 
-**An RL-trained controller for RAG that decides when to answer, retrieve, re-query, or abstain, reducing hallucinations and retrieval cost on single-hop, multi-hop, and unanswerable questions.**
+**A small learned controller for RAG that decides, per question, whether to answer, retrieve, rewrite the query and retrieve again, or abstain, trading accuracy against hallucination and retrieval cost.**
 
-> 🚧 **Work in progress.** This project is under active development as part of CS 5100 (Foundations of Artificial Intelligence) at Northeastern University, Fall 2026.
+CS 5100 (Foundations of Artificial Intelligence), Northeastern University, Fall 2026.
+Team: Chengchi (Chester) Jiang, Debbie Viona, Arja Sadhukhan, Tavish Hookoom.
 
 ---
 
 ## Overview
 
-Standard Retrieval-Augmented Generation (RAG) pipelines retrieve documents for every question. This has two problems:
+Standard RAG pipelines retrieve for every question. That is wasteful when the model already knows the answer, and it does not stop hallucination: with insufficient evidence, models often answer confidently instead of saying "I don't know".
 
-- **It is wasteful.** Many questions can be answered from the model's own knowledge, so retrieval adds latency and cost for no benefit.
-- **It does not prevent hallucinations.** When the retrieved evidence is insufficient, LLMs often produce a confident but unsupported answer instead of saying "I don't know."
+We frame the decision as an MDP over a frozen LLM (Llama-3.1-8B-Instruct):
 
-This project builds a lightweight **agentic controller** that sits on top of a frozen LLM and decides, step by step, what to do for each question:
-
-| Action | Description |
+| Action | Effect |
 |---|---|
-| `ANSWER` | Commit to the current draft answer |
-| `RETRIEVE` | Fetch passages for the current query |
-| `REWRITE` | Reformulate (or decompose) the query, then retrieve |
-| `ABSTAIN` | Decline to answer due to insufficient evidence |
+| `ANSWER` | commit to the current draft (+1 if correct, −λ if wrong) |
+| `RETRIEVE` | retrieve passages for the current query and redraft |
+| `REWRITE` | rewrite the query, retrieve and redraft (one extra LLM call) |
+| `ABSTAIN` | decline to answer (reward 0) |
 
-## Research Question
+Each retrieval costs 0.05 and each LLM call 0.02. Correctness is strict whole-word InAcc (substring InAcc is reported alongside).
 
-Recent work has shown that simple uncertainty-based thresholds often match complex adaptive retrieval pipelines. We ask:
+All generations and retrievals are **precomputed as 15-node trees** per question (root plus every RETRIEVE/REWRITE path up to depth 3), so policies are trained and evaluated without calling the LLM. On these trees we compare:
 
-**Can a lightweight learned controller, which also decides when to abstain, outperform uncertainty-threshold methods on the accuracy vs hallucination vs cost tradeoff?**
+- **Fixed paths:** never retrieve, retrieve once, retrieve 3 times, and the best fixed path chosen on dev
+- **Tuned confidence threshold** (the strongest simple baseline in recent adaptive-RAG studies)
+- **Fitted Q-iteration (FQI)**, our learned policy, on 17 cheap features (confidence, retrieval and path signals)
+- **Oracle**, computed exactly by backward induction, as an upper bound
 
-## Method
+## Main result
 
-We formulate the problem as a **Markov Decision Process (MDP)**:
+Across NQ (BM25 and e5), HotpotQA, 2WikiMultiHopQA and MuSiQue, FQI beats the tuned threshold with a 95% paired-bootstrap CI excluding zero in 15 of 60 test comparisons and loses in 1 (`results/summary/test_summary.md`). Gains are largest when abstention is allowed and costs are low or high; without abstention, FQI and the threshold are mostly tied. An exploratory grounding-verifier feature did not improve FQI (`results/grounding/`).
 
-- **State:** the question, evidence retrieved so far, step count, and cheap signals such as LLM confidence (token entropy), retriever relevance scores, and a grounding verifier score.
-- **Actions:** `ANSWER`, `RETRIEVE`, `REWRITE`, `ABSTAIN`.
-- **Reward:** positive for correct answers, a penalty for wrong or unsupported answers (larger than the abstain reward), and a small cost per retrieval or LLM call.
-
-To make RL training cheap, LLM generations, retrievals, and verifier scores are **precomputed and cached** along possible action paths, so policies can be trained on the cached environment without repeated LLM calls.
-
-### Methods Compared
-
-- **Fixed baselines:** never retrieve, always retrieve once, fixed multi-step retrieval (IRCoT-style)
-- **Uncertainty-threshold policies:** retrieve or abstain based on confidence scores
-- **Learned policy:** small policy network trained with RL (e.g. DQN / PPO) on the cached environment
-- **Oracle policy:** upper bound computed from cached outcomes, used to measure headroom
-
-## Datasets
-
-| Type | Datasets |
-|---|---|
-| Single-hop | Natural Questions, TriviaQA, SQuAD |
-| Long-tail | PopQA |
-| Multi-hop | HotpotQA, 2WikiMultiHopQA, MuSiQue |
-| Unanswerable | MuSiQue (full), gold-passage-removed variants |
-
-Retrieval corpus: Wikipedia (DPR 2018 passages).
-
-## Metrics
-
-- **Quality:** exact match, F1, accuracy
-- **Grounding:** unsupported-answer (hallucination) rate, abstention precision
-- **Efficiency:** retrieval calls, LLM calls, latency, and tokens per question
-
-The main result is an **accuracy vs cost** curve comparing all methods.
-
-## Repository Structure (planned)
+## Repository layout
 
 ```
-cost-aware-agentic-rag/
-├── data/              # dataset loading and preprocessing scripts
-├── retrieval/         # BM25 and dense retrievers, corpus indexing
-├── cache/             # building the cached RL environment
-├── baselines/         # fixed and uncertainty-threshold policies
-├── verifier/          # grounding / sufficiency verifier
-├── rl/                # MDP environment, reward design, policy training
-├── eval/              # evaluation harness and metrics
-├── demo/              # interactive demo (stretch goal)
-└── notebooks/         # analysis and plots
+cache/       Role 1: retrieval caches and 15-node tree building (GPU, vLLM)
+retrieval/   Role 1: BM25 and e5 retrieval, multi-hop corpora, retrieval evaluation
+eval/        Role 2: baseline evaluation harness (fixed paths, accuracy oracle)
+common/      shared schemas and the tree-node adapter
+verifier/    Role 3: grounding verifier (NLI + QA2D), audits, tree scoring wrapper
+rl/          Role 4: MDP environment, features, threshold baseline, FQI, DQN, oracle, sweeps
+scripts/     cluster jobs and the dev/test evaluation protocol
+results/     committed CSVs, plots and summaries used in the report
+tests/       unit tests (no GPU or model downloads needed)
+docs/        Role 3 contract and grounding audits
 ```
 
-## Getting Started
-
-Setup instructions will be added as the codebase develops.
+## Setup
 
 ```bash
 git clone https://github.com/tavishh/cost-aware-agentic-rag.git
 cd cost-aware-agentic-rag
-pip install -r requirements.txt
+pip install -r requirements.txt              # RL and evaluation
+pip install -r requirements-verifier.txt     # only to run the grounding verifier
 ```
 
-## Roadmap
+Download the cached trees into `outputs/tree/` (NQ with BM25 and e5, and the multi-hop datasets). Both Hugging Face datasets are public.
 
-- [ ] Project proposal
-- [ ] Retrieval setup and corpus indexing
-- [ ] Fixed baselines and evaluation harness
-- [ ] Uncertainty-threshold policies and grounding verifier
-- [ ] Cached environment and oracle analysis
-- [ ] RL controller training
-- [ ] Final analysis and report
-- [ ] Interactive demo (stretch goal)
+```bash
+hf download cost-aware-rag/nq-tree15-llama31 --repo-type dataset --local-dir outputs/tree
+hf download cost-aware-rag/mh-tree15-llama31 --repo-type dataset --local-dir outputs/tree
+```
 
-## Related Work
+The grounding-verifier scores for the exploratory grounding check are committed in compressed form:
+
+```bash
+mkdir -p outputs/verifier
+gunzip -c results/grounding/bm25_ddev_guarded_v2.jsonl.gz > outputs/verifier/bm25_ddev_guarded_v2.jsonl
+```
+
+All commands below run from the repo root.
+
+## Reproducing the results
+
+**Tests**
+
+```bash
+PYTHONPATH=. python3 -m unittest discover -s tests
+```
+
+**Baseline accuracy and token cost** (Role 2, writes the numbers in `results/eval/harness_nq.txt`)
+
+```bash
+python3 eval/harness.py
+```
+
+**RL policies on one split** (FQI vs threshold vs fixed paths vs oracle, with paired bootstrap CIs)
+
+```bash
+T=outputs/tree
+python3 -m rl.sweep \
+  --train $T/nq_dtrain_dpr_tree15_Llama-3.1-8B-Instruct_accumulate.jsonl \
+  --dev   $T/nq_ddev_dpr_tree15_Llama-3.1-8B-Instruct_accumulate.jsonl \
+  --lams 0.5 --seeds 0 --out outputs/rl/check
+```
+
+Expected on NQ BM25 dev at λ = 0.5: retrieve once +0.162, threshold +0.200, oracle +0.688, and FQI about +0.21 (5-seed range +0.207 to +0.221 in `results/nq/sweep_bm25_5seeds.csv`). A single FQI seed can differ across hardware and PyTorch versions; the fixed policies and the oracle are exact.
+
+**Full protocol for one dataset** (λ sweep with 5 FQI seeds, cost sweeps with and without abstention). The test phase refuses to run before the dev phase and refuses to run twice, so each test set is evaluated once:
+
+```bash
+bash scripts/run_protocol.sh hotpotqa $T/hotpotqa_dtrain_tree15_Llama-3.1-8B-Instruct_accumulate.jsonl \
+  $T/hotpotqa_ddev_tree15_Llama-3.1-8B-Instruct_accumulate.jsonl \
+  $T/hotpotqa_test_tree15_Llama-3.1-8B-Instruct_accumulate.jsonl dev
+# then the same command with `test`; CSVs and plots are copied to results/hotpotqa/
+python3 -m rl.aggregate      # results/summary/test_summary.{md,png}
+```
+
+The same protocol produced `results/musique/` and `results/2wiki/`. The NQ results in `results/nq/` were produced with the same `rl.sweep` settings before the protocol script existed.
+
+**Grounding feature (exploratory, BM25 NQ dev)**
+
+```bash
+DV=$T/nq_ddev_dpr_tree15_Llama-3.1-8B-Instruct_accumulate.jsonl
+G=outputs/verifier/bm25_ddev_guarded_v2.jsonl
+python3 -m rl.grounding --tree $DV --scores $G                          # correctness_check_ddev.txt
+python3 -m rl.crossfit --tree $DV --scores $G --c_ver 0 --out outputs/rl/crossfit_ddev   # crossfit_ddev_cver0.csv
+```
+
+The score file was produced by the frozen verifier with `scripts/verifier_ddev.sbatch` (GPU) and is committed as `results/grounding/bm25_ddev_guarded_v2.jsonl.gz` (see Setup); see [verifier/README.md](verifier/README.md) and [docs/role3_contract.md](docs/role3_contract.md).
+
+**Rebuilding the trees** (Role 1, GPU with vLLM and Pyserini) is documented in [cache/README.md](cache/README.md). Tree-level summaries are in `results/trees/tree15_summaries_strict.txt`.
+
+## Results files
+
+| File | Produced by |
+|---|---|
+| `results/eval/harness_nq.txt` | `eval/harness.py` |
+| `results/retrieval/hitk_nq_test.txt` | `retrieval/compare_hitk.py` (NQ test Hit@k, BM25 vs e5) |
+| `results/trees/tree15_summaries_strict.txt` | `cache/tree_summary.py` |
+| `results/{nq,hotpotqa,2wiki,musique}/` | `rl.sweep` / `scripts/run_protocol.sh` |
+| `results/summary/test_summary.{md,png}` | `rl.aggregate` |
+| `results/grounding/` | `rl.grounding`, `rl.crossfit`, `verifier/score_tree.py` |
+
+## Related work
 
 - Lewis et al. (2020). *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks.*
 - Trivedi et al. (2023). *Interleaving Retrieval with Chain-of-Thought Reasoning (IRCoT).*
-- Asai et al. (2023). *Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection.*
-- Jeong et al. (2024). *Adaptive-RAG: Learning to Adapt Retrieval-Augmented LLMs through Question Complexity.*
-- Tang et al. (2025). *MBA-RAG: a Bandit Approach for Adaptive Retrieval-Augmented Generation through Question Complexity.*
-- Joren et al. (2025). *Sufficient Context: A New Lens on Retrieval Augmented Generation Systems.*
+- Asai et al. (2023). *Self-RAG.*
+- Jeong et al. (2024). *Adaptive-RAG.*
+- Tang et al. (2025). *MBA-RAG.*
+- Joren et al. (2025). *Sufficient Context.*
 - Moskvoretskii et al. (2025). *Adaptive Retrieval Without Self-Knowledge? Bringing Uncertainty Back Home.*
 
 ## License
 
-TBD
-
-
-## Role 3 development
-
-The first Role 3 deliverable provides shared inference contracts and a synthetic
-verifier fixture. See [the contract and integration guide](docs/role3_contract.md)
-for interfaces, uncertainty semantics, cache requirements and team handoffs.
-Model adapters and threshold policies are subsequent work.
-
-Run the dependency-free contract tests from the repository root:
-
-```bash
-python3 -m unittest discover -s tests -p 'test_*.py' -v
-```
+MIT
